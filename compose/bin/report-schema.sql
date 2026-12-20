@@ -2,10 +2,10 @@
 -- SPDX-License-Identifier: Elastic-2.0
 -- License: see LICENSE in the repository root.
 
--- Schema of coverage/report.sqlite, version 1 (docs/coverage.md#coverage-database).
+-- Schema of coverage/report.sqlite, version 2 (docs/coverage.md#coverage-database).
 -- The version increases when a table, column, view or documented value is removed,
 -- renamed or changes meaning. Additions keep the version.
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 
 -- One row per collector. Check `status` before reading its records:
 --   collected      records and hits of this collector are complete for the run
@@ -86,40 +86,59 @@ CREATE TABLE unattributed_hits (
 -- as Istanbul does, PHP and template exports round, the XML report formats with toFixed(2).
 CREATE VIEW file_totals AS
 SELECT r.source_type, r.metric, r.module_name, r.file_path,
-       COUNT(*) AS total, COUNT(h.record_id) AS covered,
-       CASE r.source_type
-           WHEN 'js' THEN 10000 * COUNT(h.record_id) / COUNT(*) / 100.0
-           WHEN 'xml' THEN CAST(printf('%.2f', 1.0 * COUNT(h.record_id) / COUNT(*) * 100) AS REAL)
-           ELSE ROUND(100.0 * COUNT(h.record_id) / COUNT(*), 2) END AS percent
-FROM records r LEFT JOIN hits h USING (record_id)
+       CASE WHEN m.status = 'inventory_only' THEN 0 ELSE COUNT(*) END AS total,
+       CASE WHEN m.status = 'inventory_only' THEN 0 ELSE COUNT(h.record_id) END AS covered,
+       CASE WHEN m.status = 'inventory_only' THEN NULL
+           ELSE CASE r.source_type
+               WHEN 'js' THEN 10000 * COUNT(h.record_id) / COUNT(*) / 100.0
+               WHEN 'xml' THEN CAST(printf('%.2f', 1.0 * COUNT(h.record_id) / COUNT(*) * 100) AS REAL)
+               ELSE ROUND(100.0 * COUNT(h.record_id) / COUNT(*), 2) END
+           END AS percent
+FROM records r
+JOIN manifest m ON r.source_type = m.collector
+LEFT JOIN hits h USING (record_id)
 GROUP BY r.source_type, r.metric, r.file_path;
 
 -- Totals per module and metric, summed from counts (never averaged percentages).
 CREATE VIEW module_totals AS
 SELECT r.source_type, r.metric, r.module_name,
-       COUNT(DISTINCT r.file_path) AS files, COUNT(*) AS total, COUNT(h.record_id) AS covered,
-       CASE r.source_type
-           WHEN 'js' THEN 10000 * COUNT(h.record_id) / COUNT(*) / 100.0
-           WHEN 'xml' THEN CAST(printf('%.2f', 1.0 * COUNT(h.record_id) / COUNT(*) * 100) AS REAL)
-           ELSE ROUND(100.0 * COUNT(h.record_id) / COUNT(*), 2) END AS percent
-FROM records r LEFT JOIN hits h USING (record_id)
+       CASE WHEN m.status = 'inventory_only' THEN 0 ELSE COUNT(DISTINCT r.file_path) END AS files,
+       CASE WHEN m.status = 'inventory_only' THEN 0 ELSE COUNT(*) END AS total,
+       CASE WHEN m.status = 'inventory_only' THEN 0 ELSE COUNT(h.record_id) END AS covered,
+       CASE WHEN m.status = 'inventory_only' THEN NULL
+           ELSE CASE r.source_type
+               WHEN 'js' THEN 10000 * COUNT(h.record_id) / COUNT(*) / 100.0
+               WHEN 'xml' THEN CAST(printf('%.2f', 1.0 * COUNT(h.record_id) / COUNT(*) * 100) AS REAL)
+               ELSE ROUND(100.0 * COUNT(h.record_id) / COUNT(*), 2) END
+           END AS percent
+FROM records r
+JOIN manifest m ON r.source_type = m.collector
+LEFT JOIN hits h USING (record_id)
 GROUP BY r.source_type, r.metric, r.module_name;
 
 -- Totals per metric for the whole run; these match the headline numbers of the HTML reports.
 CREATE VIEW metric_totals AS
-SELECT r.source_type, r.metric, COUNT(*) AS total, COUNT(h.record_id) AS covered,
-       CASE r.source_type
-           WHEN 'js' THEN 10000 * COUNT(h.record_id) / COUNT(*) / 100.0
-           WHEN 'xml' THEN CAST(printf('%.2f', 1.0 * COUNT(h.record_id) / COUNT(*) * 100) AS REAL)
-           ELSE ROUND(100.0 * COUNT(h.record_id) / COUNT(*), 2) END AS percent
-FROM records r LEFT JOIN hits h USING (record_id)
+SELECT r.source_type, r.metric,
+       CASE WHEN m.status = 'inventory_only' THEN 0 ELSE COUNT(*) END AS total,
+       CASE WHEN m.status = 'inventory_only' THEN 0 ELSE COUNT(h.record_id) END AS covered,
+       CASE WHEN m.status = 'inventory_only' THEN NULL
+           ELSE CASE r.source_type
+               WHEN 'js' THEN 10000 * COUNT(h.record_id) / COUNT(*) / 100.0
+               WHEN 'xml' THEN CAST(printf('%.2f', 1.0 * COUNT(h.record_id) / COUNT(*) * 100) AS REAL)
+               ELSE ROUND(100.0 * COUNT(h.record_id) / COUNT(*), 2) END
+           END AS percent
+FROM records r
+JOIN manifest m ON r.source_type = m.collector
+LEFT JOIN hits h USING (record_id)
 GROUP BY r.source_type, r.metric;
 
 -- Eligible units that no test reached.
 CREATE VIEW uncovered_records AS
 SELECT r.source_type, r.metric, r.module_name, r.file_path, r.start_line, r.end_line, r.record_type, r.record_key
-FROM records r LEFT JOIN hits h USING (record_id)
-WHERE h.record_id IS NULL;
+FROM records r
+JOIN manifest m ON r.source_type = m.collector
+LEFT JOIN hits h USING (record_id)
+WHERE h.record_id IS NULL AND m.status != 'inventory_only';
 
 -- The attempts that reached each unit, for lookups such as "which tests ran this file".
 CREATE VIEW record_attempts AS
